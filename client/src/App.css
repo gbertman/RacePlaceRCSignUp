@@ -123,6 +123,15 @@
   gap: 1rem;
 }
 
+.class-registration-count {
+  cursor: help;
+}
+
+.class-registration-count:focus-visible {
+  outline: 2px solid var(--mantine-primary-color-filled);
+  outline-offset: 3px;
+}
+
 @media (min-width: 36em) {
   .registered-racers-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

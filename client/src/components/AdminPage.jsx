@@ -13,6 +13,7 @@ import {
     Text,
     TextInput,
     Title,
+    Tooltip,
     VisuallyHidden,
 } from '@mantine/core';
 import { Link } from 'react-router-dom';
@@ -56,12 +57,14 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
         ...registration,
     }));
 
-    const classCounts = entries.reduce((counts, r) => {
-        (r.classes || []).forEach(name => {
-            counts[name] = (counts[name] || 0) + 1;
+    const registrantsByClass = new Map();
+    entries.forEach(registration => {
+        [...new Set(registration.classes || [])].forEach(name => {
+            if (!registrantsByClass.has(name)) registrantsByClass.set(name, []);
+            registrantsByClass.get(name).push(registration.name || registration.key);
         });
-        return counts;
-    }, {});
+    });
+    registrantsByClass.forEach(names => names.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' })));
 
     const classesByType = classes.reduce((groups, c) => {
         const type = c.type || 'Other';
@@ -635,16 +638,48 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
                                     <Group justify="space-between" mb="xs">
                                         <Text fw={700}>{type}</Text>
                                         <Badge color="blue" variant="light">
-                                            Registrations: {group.reduce((total, c) => total + (classCounts[c.name] || 0), 0)}
+                                            Registrations: {group.reduce((total, c) => total + (registrantsByClass.get(c.name)?.length || 0), 0)}
                                         </Badge>
                                     </Group>
                                     <Stack gap={6}>
-                                        {group.map(c => (
-                                            <Group key={c.name} justify="space-between">
-                                                <Text>{c.name}</Text>
-                                                <Badge color="gray">{classCounts[c.name] || 0}</Badge>
-                                            </Group>
-                                        ))}
+                                        {group.map(c => {
+                                            const names = registrantsByClass.get(c.name) || [];
+                                            return (
+                                                <Group key={c.name} justify="space-between">
+                                                    <Text>{c.name}</Text>
+                                                    <Tooltip
+                                                        label={
+                                                            <Stack gap={4} style={{ overflowWrap: 'anywhere' }}>
+                                                                <Text fw={600} size="sm">{c.name}</Text>
+                                                                {names.length > 0 ? (
+                                                                    <Box component="ul" m={0} pl="md" mah="min(60vh, 24rem)" style={{ overflowY: 'auto' }}>
+                                                                        {names.map(name => <li key={name}>{name}</li>)}
+                                                                    </Box>
+                                                                ) : <Text size="sm">No registrations yet.</Text>}
+                                                            </Stack>
+                                                        }
+                                                        withArrow
+                                                        multiline
+                                                        interactive
+                                                        w={280}
+                                                        maw="calc(100vw - 24px)"
+                                                        events={{ hover: true, focus: true, touch: true }}
+                                                        openDelay={150}
+                                                        closeDelay={100}
+                                                    >
+                                                        <Badge
+                                                            component="button"
+                                                            type="button"
+                                                            color="gray"
+                                                            className="class-registration-count"
+                                                            aria-label={`${names.length} ${names.length === 1 ? 'registration' : 'registrations'} for ${c.name}. Show registered drivers.`}
+                                                        >
+                                                            {names.length}
+                                                        </Badge>
+                                                    </Tooltip>
+                                                </Group>
+                                            );
+                                        })}
                                     </Stack>
                             </Card>
                         ))}
