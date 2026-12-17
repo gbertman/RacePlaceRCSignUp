@@ -599,3 +599,198 @@ test('edits an existing registration without recreating it or changing driver de
         await new Promise(resolve => server.close(resolve));
     }
 });
+
+test('manually creates registrations for new and existing drivers', async (t) => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const verificationDb = new Database(process.env.SQLITE_DB_FILE);
+    const post = (body, headers = {}) => fetch(`${baseUrl}/registrations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+    });
+    const readRegistration = name => verificationDb.prepare('SELECT * FROM registrations WHERE name = ?').get(name);
+    const readDriver = (firstName, lastName) => verificationDb.prepare(
+        'SELECT * FROM drivers WHERE firstName = ? AND lastName = ?'
+    ).get(firstName, lastName);
+    const snapshot = () => ({
+        registrations: verificationDb.prepare('SELECT * FROM registrations ORDER BY name').all(),
+        drivers: verificationDb.prepare('SELECT * FROM drivers ORDER BY lastName, firstName').all(),
+    });
+    const payload = { firstName: 'Manual', lastName: 'Racer', classes: ['Manual Stock'] };
+
+    try {
+        const insertClass = verificationDb.prepare('INSERT OR REPLACE INTO classes (name, type) VALUES (?, ?)');
+        insertClass.run('Manual Stock', 'Manual On Road');
+        insertClass.run('Manual Mod', 'Manual Off Road');
+        await fetch(`${baseUrl}/registrations`);
+        const loginResponse = await fetch(`${baseUrl}/admin/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'admin', password: 'admin' }),
+        });
+        const headers = { Cookie: loginResponse.headers.get('set-cookie').split(';')[0] };
+
+        await t.test('rejects unauthenticated creation before writing any data', async () => {
+            const before = snapshot();
+            const response = await post(payload);
+            assert.equal(response.status, 401);
+            assert.deepEqual(snapshot(), before);
+        });
+
+        await t.test('rejects invalid names and selections without partially adding a driver', async () => {
+            const before = snapshot();
+            for (const invalid of [
+                {}, { ...payload, firstName: '' }, { ...payload, lastName: '  ' },
+                { ...payload, firstName: 12 }, { ...payload, lastName: ['Racer'] },
+                { ...payload, firstName: 'x'.repeat(81) }, { ...payload, lastName: 'x'.repeat(81) },
+                { ...payload, classes: [] }, { ...payload, classes: null },
+                { ...payload, classes: 'Manual Stock' }, { ...payload, classes: [false] },
+                { ...payload, classes: [''] }, { ...payload, classes: ['  '] },
+                { ...payload, classes: ['Unconfigured Class'] },
+                { ...payload, classes: ['Manual Stock', 'Unconfigured Class'] },
+            ]) {
+                const response = await post(invalid, headers);
+                assert.equal(response.status, 400, JSON.stringify(invalid));
+                assert.deepEqual(snapshot(), before);
+            }
+        });
+
+        await t.test('creates a new driver, normalizes spaces, and exports deduplicated races across tracks', async () => {
+            const before = snapshot();
+            const earliest = Date.now();
+            const response = await post({
+                firstName: '  New   First  ', lastName: '  Manual   Racer ',
+                classes: ['Manual Stock', 'Manual Mod', 'Manual Stock'],
+            }, headers);
+            assert.equal(response.status, 201);
+            const { success, registration } = await response.json();
+            assert.equal(success, true);
+            assert.deepEqual(registration, {
+                name: 'New First Manual Racer', firstName: 'New First', lastName: 'Manual Racer',
+                registeredAt: registration.registeredAt, classes: ['Manual Stock', 'Manual Mod'],
+            });
+            assert.ok(Date.parse(registration.registeredAt) >= earliest);
+            assert.ok(Date.parse(registration.registeredAt) <= Date.now());
+            assert.deepEqual(readDriver('New First', 'Manual Racer'), {
+                firstName: 'New First', lastName: 'Manual Racer', nickname: '',
+            });
+            for (const row of before.registrations) assert.deepEqual(readRegistration(row.name), row);
+            for (const row of before.drivers) assert.deepEqual(readDriver(row.firstName, row.lastName), row);
+            for (const [track, raceClass] of [['Manual On Road', 'Manual Stock'], ['Manual Off Road', 'Manual Mod']]) {
+                const csv = await fetch(`${baseUrl}/download/${encodeURIComponent(track)}`, { headers })
+                    .then(result => result.text());
+                assert.equal(csv, `FirstName,LastName,ClassName,IsPaid\n"New First","Manual Racer","${raceClass}","True"`);
+            }
+        });
+
+        await t.test('uses canonical roster spelling while preserving an existing nickname', async () => {
+            verificationDb.prepare('INSERT INTO drivers (firstName, lastName, nickname) VALUES (?, ?, ?)')
+                .run('José', 'Rácer', 'Quick');
+            const beforeDrivers = snapshot().drivers;
+            const response = await post({ firstName: '  JOSE ', lastName: ' RACER ', classes: ['Manual Mod'] }, headers);
+            assert.equal(response.status, 201);
+            const { registration } = await response.json();
+            assert.equal(registration.name, 'José Rácer');
+            assert.equal(registration.firstName, 'José');
+            assert.equal(registration.lastName, 'Rácer');
+            assert.deepEqual(snapshot().drivers, beforeDrivers);
+            assert.equal(readDriver('José', 'Rácer').nickname, 'Quick');
+        });
+
+        await t.test('prefers the explicitly selected accented driver over another folded-name match', async () => {
+            const insertDriver = verificationDb.prepare('INSERT INTO drivers (firstName, lastName, nickname) VALUES (?, ?, ?)');
+            insertDriver.run('Andre', 'Known', 'Plain');
+            insertDriver.run('André', 'Known', 'Accented');
+            const response = await post({ firstName: 'ANDRÉ', lastName: 'Known', classes: ['Manual Stock'] }, headers);
+            assert.equal(response.status, 201);
+            assert.equal((await response.json()).registration.name, 'André Known');
+            assert.equal(readDriver('André', 'Known').nickname, 'Accented');
+            assert.equal(readDriver('Andre', 'Known').nickname, 'Plain');
+        });
+
+        await t.test('rejects duplicate registrations without changing races, timestamps, or the roster', async () => {
+            verificationDb.prepare(
+                'INSERT INTO registrations (name, firstName, lastName, registeredAt, classes) VALUES (?, ?, ?, ?, ?)'
+            ).run('No Roster Racer', 'No Roster', 'Racer', new Date().toISOString(), '["Manual Stock"]');
+            const before = snapshot();
+            for (const duplicate of [
+                { firstName: 'jose', lastName: 'racer', classes: ['Manual Stock'] },
+                { firstName: ' no  roster ', lastName: ' RACER ', classes: ['Manual Mod'] },
+            ]) {
+                const response = await post(duplicate, headers);
+                assert.equal(response.status, 409);
+                assert.match((await response.json()).error, /already registered.*Use Edit/);
+                assert.deepEqual(snapshot(), before);
+            }
+        });
+
+        await t.test('registers a prior-day driver afresh after daily expiry', async () => {
+            const expiredAt = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+            verificationDb.prepare('INSERT INTO drivers (firstName, lastName, nickname) VALUES (?, ?, ?)')
+                .run('Returning', 'Manual Racer', 'Speedy');
+            verificationDb.prepare(
+                'INSERT INTO registrations (name, firstName, lastName, registeredAt, classes) VALUES (?, ?, ?, ?, ?)'
+            ).run('Returning Manual Racer', 'Returning', 'Manual Racer', expiredAt, '["Manual Stock"]');
+            const response = await post({
+                firstName: 'Returning', lastName: 'Manual Racer', classes: ['Manual Mod'],
+            }, headers);
+            assert.equal(response.status, 201);
+            const stored = readRegistration('Returning Manual Racer');
+            assert.notEqual(stored.registeredAt, expiredAt);
+            assert.deepEqual(JSON.parse(stored.classes), ['Manual Mod']);
+            assert.equal(readDriver('Returning', 'Manual Racer').nickname, 'Speedy');
+        });
+
+        await t.test('keeps explicit names distinct from reversed names, nicknames, and other writing systems', async () => {
+            const insertDriver = verificationDb.prepare('INSERT INTO drivers (firstName, lastName, nickname) VALUES (?, ?, ?)');
+            insertDriver.run('Alex', 'Stone', 'Fast');
+            insertDriver.run('李', '王', 'Original');
+            for (const [firstName, lastName] of [['Stone', 'Alex'], ['Fast', 'Stone'], ['李', '王'], ['陳', '林'], ['Percent %2F', 'Slash / Racer']]) {
+                const response = await post({ firstName, lastName, classes: ['Manual Stock'] }, headers);
+                assert.equal(response.status, 201, `${firstName} ${lastName}`);
+                const { registration } = await response.json();
+                assert.equal(registration.name, `${firstName} ${lastName}`);
+                assert.deepEqual(registration.classes, ['Manual Stock']);
+                assert.ok(readDriver(firstName, lastName));
+            }
+            assert.equal(readDriver('Alex', 'Stone').nickname, 'Fast');
+            assert.equal(readDriver('李', '王').nickname, 'Original');
+        });
+
+        await t.test('rolls back a new roster entry if registration storage fails', async (subtest) => {
+            subtest.mock.method(console, 'error', () => {});
+            verificationDb.exec(`
+                CREATE TRIGGER reject_manual_registration BEFORE INSERT ON registrations
+                WHEN NEW.name = 'Rollback Racer'
+                BEGIN SELECT RAISE(ABORT, 'test storage failure'); END
+            `);
+            const before = snapshot();
+            try {
+                const response = await post({ firstName: 'Rollback', lastName: 'Racer', classes: ['Manual Stock'] }, headers);
+                assert.equal(response.status, 500);
+                assert.deepEqual(snapshot(), before);
+            } finally {
+                verificationDb.exec('DROP TRIGGER reject_manual_registration');
+            }
+        });
+
+        await t.test('allows signed-in staff to add registrations', async () => {
+            verificationDb.prepare('INSERT INTO users (username, password, role) VALUES (?, ?, ?)')
+                .run('manual-registrar', bcrypt.hashSync('test-password', 4), 'user');
+            const staffLogin = await fetch(`${baseUrl}/admin/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: 'manual-registrar', password: 'test-password' }),
+            });
+            const response = await post({ firstName: 'Staff Added', lastName: 'Racer', classes: ['Manual Stock'] }, {
+                Cookie: staffLogin.headers.get('set-cookie').split(';')[0],
+            });
+            assert.equal(response.status, 201);
+            assert.ok(readRegistration('Staff Added Racer'));
+        });
+    } finally {
+        verificationDb.close();
+        await new Promise(resolve => server.close(resolve));
+    }
+});

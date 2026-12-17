@@ -1280,6 +1280,73 @@ app.get('/registrations', (req, res) => {
     res.json(regs);
 });
 
+app.post('/registrations', requireAuthenticated, (req, res) => {
+    const firstName = typeof req.body?.firstName === 'string'
+        ? req.body.firstName.trim().replace(/\s+/g, ' ') : '';
+    const lastName = typeof req.body?.lastName === 'string'
+        ? req.body.lastName.trim().replace(/\s+/g, ' ') : '';
+    if (!firstName || !lastName || firstName.length > 80 || lastName.length > 80) {
+        return res.status(400).json({ error: 'Enter a first and last name, each 80 characters or fewer.' });
+    }
+
+    const selectedClasses = req.body?.classes;
+    if (!Array.isArray(selectedClasses) || selectedClasses.length === 0 || selectedClasses.some(className =>
+        typeof className !== 'string' || !className.trim()
+    )) {
+        return res.status(400).json({ error: 'Select at least one valid race class.' });
+    }
+    const nextClasses = [...new Set(selectedClasses)];
+    const availableClasses = new Set(readClasses().map(raceClass => raceClass.name));
+    if (nextClasses.some(className => !availableClasses.has(className))) {
+        return res.status(400).json({ error: 'One or more selected race classes are no longer available.' });
+    }
+
+    try {
+        const registrations = readRegistrations();
+        const exactIdentity = value => value.normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ');
+        const normalizeIdentity = value => value.normalize('NFKD').replace(/\p{M}/gu, '')
+            .toLowerCase().trim().replace(/\s+/g, ' ');
+        const submittedFirstName = normalizeIdentity(firstName);
+        const submittedLastName = normalizeIdentity(lastName);
+        const drivers = readDrivers();
+        const existingDriver = drivers.find(driver =>
+            exactIdentity(driver.firstName) === exactIdentity(firstName)
+            && exactIdentity(driver.lastName) === exactIdentity(lastName)
+        ) || drivers.find(driver =>
+            normalizeIdentity(driver.firstName) === submittedFirstName
+            && normalizeIdentity(driver.lastName) === submittedLastName
+        );
+        const canonicalFirstName = existingDriver?.firstName || firstName;
+        const canonicalLastName = existingDriver?.lastName || lastName;
+        const name = `${canonicalFirstName} ${canonicalLastName}`;
+        if (Object.keys(registrations).some(key => normalizeIdentity(key) === normalizeIdentity(name))) {
+            return res.status(409).json({ error: 'This driver is already registered. Use Edit to change their races.' });
+        }
+
+        const registration = {
+            name,
+            firstName: canonicalFirstName,
+            lastName: canonicalLastName,
+            registeredAt: new Date().toISOString(),
+            classes: nextClasses,
+        };
+        const createRegistration = db.transaction(() => {
+            if (!existingDriver) {
+                db.prepare('INSERT INTO drivers (firstName, lastName, nickname) VALUES (?, ?, ?)')
+                    .run(registration.firstName, registration.lastName, '');
+            }
+            db.prepare('INSERT INTO registrations (name, firstName, lastName, registeredAt, classes) VALUES (?, ?, ?, ?, ?)')
+                .run(name, registration.firstName, registration.lastName, registration.registeredAt, JSON.stringify(nextClasses));
+        });
+        createRegistration();
+        broadcastRegistrationsUpdated();
+        res.status(201).json({ success: true, registration });
+    } catch (error) {
+        console.error('Unable to add registration:', error);
+        res.status(500).json({ error: 'Unable to add registration. Please try again.' });
+    }
+});
+
 app.put('/registrations/:name', requireAuthenticated, (req, res) => {
     // Express already decodes route parameters, including literal percent signs.
     const name = req.params.name || '';

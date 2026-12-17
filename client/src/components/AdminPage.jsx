@@ -26,6 +26,7 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
     const [isClassModalOpen, setClassModalOpen] = useState(false);
     const [isTrackModalOpen, setTrackModalOpen] = useState(false);
     const [registrationToEdit, setRegistrationToEdit] = useState(null);
+    const [isRegistrationModalOpen, setRegistrationModalOpen] = useState(false);
     const [newTrackName, setNewTrackName] = useState('');
     const [trackError, setTrackError] = useState('');
     const [isSavingTrack, setSavingTrack] = useState(false);
@@ -100,6 +101,7 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
             setClassModalOpen(false);
             setTrackModalOpen(false);
             setRegistrationToEdit(null);
+            setRegistrationModalOpen(false);
             setDrivers([]);
         }
     };
@@ -341,11 +343,14 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
         }
     };
 
-    const saveRegistration = async (selectedClasses) => {
-        const response = await fetchAdmin(`/registrations/${encodeURIComponent(registrationToEdit.key)}`, {
-            method: 'PUT',
+    const saveRegistration = async (registrationData) => {
+        const path = registrationToEdit
+            ? `/registrations/${encodeURIComponent(registrationToEdit.key)}`
+            : '/registrations';
+        const response = await fetchAdmin(path, {
+            method: registrationToEdit ? 'PUT' : 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ classes: selectedClasses }),
+            body: JSON.stringify(registrationData),
         });
         if (!response.ok) {
             throw new Error(await readError(response, `Unable to save registration: ${response.status}`));
@@ -647,7 +652,15 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
                 )}
             </Stack>
             <Stack gap="sm">
-                <Title order={2} size="h5">Current Registrants</Title>
+                <Group justify="space-between">
+                    <Title order={2} size="h5">Current Registrants</Title>
+                    <Button onClick={() => {
+                        setRegistrationToEdit(null);
+                        setRegistrationModalOpen(true);
+                    }}>
+                        Add Registration
+                    </Button>
+                </Group>
                 {entries.length === 0 ? (
                     <Text c="dimmed">No registrations yet.</Text>
                 ) : (
@@ -668,7 +681,10 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
                                     <Button
                                         variant="light"
                                         size="xs"
-                                        onClick={() => setRegistrationToEdit(r)}
+                                        onClick={() => {
+                                            setRegistrationToEdit(r);
+                                            setRegistrationModalOpen(true);
+                                        }}
                                         aria-label={`Edit races for ${r.name}`}
                                     >
                                         Edit
@@ -688,13 +704,16 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
                     </div>
                 )}
             </Stack>
-            {registrationToEdit ? (
+            {isRegistrationModalOpen ? (
                 <RegistrationEditor
-                    key={registrationToEdit.key}
+                    key={registrationToEdit?.key || 'new-registration'}
                     registration={registrationToEdit}
                     classes={classes}
                     onSave={saveRegistration}
-                    onClose={() => setRegistrationToEdit(null)}
+                    onClose={() => {
+                        setRegistrationModalOpen(false);
+                        setRegistrationToEdit(null);
+                    }}
                 />
             ) : null}
             <Modal opened={isClassModalOpen} onClose={() => setClassModalOpen(false)} title="Edit Classes" size="xl" centered>
