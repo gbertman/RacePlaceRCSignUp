@@ -41,10 +41,10 @@ $env:OPENAI_API_KEY='your-api-key'
 npm start
 ```
 
-The default model is `gpt-6-astra` with high reasoning effort, prioritizing accuracy over scan speed. Override the model when needed (non-Astra overrides use their model's default reasoning):
+The default model is `gpt-6.3-astra` with high reasoning effort, prioritizing accuracy over scan speed. GPT-6.3 Astra is OpenAI's current flagship and supports image input and Structured Outputs. Override the model when needed (GPT-6, GPT-6.2, and GPT-6.3 Astra use high reasoning; other overrides use their model's default reasoning):
 
 ```powershell
-$env:OPENAI_VISION_MODEL='gpt-6-astra'
+$env:OPENAI_VISION_MODEL='gpt-6.3-astra'
 ```
 
 Sheet analysis uses standard processing by default. To opt into Fast mode, set:
@@ -55,11 +55,17 @@ $env:OPENAI_SERVICE_TIER='fast'
 
 The API key must never be placed in the React client or committed to this repository. Sheet photographs are held in memory only for analysis and are not written to disk. GPT output is presented on a required verification page before registrations or new drivers are saved.
 
-Photos retain up to 4096 pixels on their longest side. GPT-6 Astra and GPT-5.6 Sol/Terra/Luna use `original` image detail to preserve small handwriting and race marks; other model overrides use `high`. Set `OPENAI_VISION_DETAIL` to a detail level supported by your model to override this. Higher image detail and reasoning effort can increase scan cost and latency. Include the printed column headers in the photo: class assignments follow those headers, including on older sheets with a different column order.
+Photos retain up to 4096 pixels on their longest side. GPT-6.3 and GPT-6.2 Astra use `auto` image detail, which the Responses API documents as high-quality rendering for recent models. Older GPT-6 Astra and GPT-5.6 Sol/Terra/Luna use their documented `original` image detail to preserve small handwriting and race marks; other model overrides use `high`. Set `OPENAI_VISION_DETAIL` to a detail level supported by your model to override this. Higher image detail and reasoning effort can increase scan cost and latency. Include the printed column headers in the photo: class assignments follow those headers, including on older sheets with a different column order.
+
+For a lower-cost model to evaluate on your sheets, try `gpt-6.1-terra`, which is designed for visual reasoning, or `gpt-6.2-sol` for a balance of capability and cost. Both support image input and Structured Outputs; compare their results on the same representative photos before choosing one for production.
 
 Existing environment overrides take precedence over these defaults. When deploying this upgrade, update or remove any old `OPENAI_VISION_MODEL` and `OPENAI_SERVICE_TIER` settings, then restart the server. Validate accuracy on representative sheet photos before relying on the new model's results.
 
 - [OpenAI image and vision documentation](https://developers.openai.com/api/docs/guides/images-vision)
+- [GPT-6.3 Astra model](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+- [GPT-6.1 Terra model](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
+- [GPT-6.2 Sol model](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+- [Responses API image detail reference](https://developers.openai.com/api/reference/resources/responses/methods/create)
 - [OpenAI Structured Outputs documentation](https://developers.openai.com/api/docs/guides/structured-outputs)
 - [Create and manage an OpenAI API key](https://platform.openai.com/api-keys)
 
@@ -94,6 +100,18 @@ In development, the React app runs on port `3000` and proxies API requests to th
 ## SQLite data
 
 The default database is `server/data/raceplace.sqlite`. Override its location with `SQLITE_DB_FILE`.
+
+### Daily registration reset
+
+Registrations automatically clear at midnight in `America/Chicago` (Central Time), including daylight saving changes. The reset runs on the server and updates connected admin screens; no browser needs to stay open. Drivers, classes, tracks, and user accounts are kept.
+
+Old registrations also clear when the server starts after downtime and before registrations are viewed, imported, exported, or backed up. Restoring a backup keeps its driver and class data, but registrations dated before the current race day expire immediately. Export or back up registrations before midnight if you need a historical copy.
+
+To use a different track time zone, set an IANA time zone and restart the server:
+
+```text
+REGISTRATION_TIME_ZONE=America/Chicago
+```
 
 For a brand-new database, the server automatically creates an `admin` user with the password `admin`. Change this password in User Management after the first login. You can override either initial value before the first start:
 

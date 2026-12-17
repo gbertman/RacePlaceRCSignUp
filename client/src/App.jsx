@@ -14,6 +14,7 @@ function App() {
     const [classes, setClasses] = useState([]);
     const [trackTypes, setTrackTypes] = useState([]);
     const [registrations, setRegistrations] = useState({});
+    const [registrationResetTimeZone, setRegistrationResetTimeZone] = useState(null);
     const fetchClasses = () => {
         fetch('/classes')
             .then(res => res.json())
@@ -36,6 +37,13 @@ function App() {
         fetchClasses();
         fetchTrackTypes();
         fetchRegistrations();
+        fetch('/registration-settings')
+            .then(res => {
+                if (!res.ok) throw new Error('Unable to load registration reset settings');
+                return res.json();
+            })
+            .then(data => setRegistrationResetTimeZone(data.resetTimeZone))
+            .catch(error => console.error(error));
     }, []);
 
     useEffect(() => {
@@ -76,6 +84,7 @@ function App() {
                                 classes={classes}
                                 trackTypes={trackTypes}
                                 registrations={registrations}
+                                registrationResetTimeZone={registrationResetTimeZone}
                                 onClassesSaved={fetchClasses}
                                 onTracksSaved={fetchTrackTypes}
                                 onRegistrationsChanged={fetchRegistrations}

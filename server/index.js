@@ -10,6 +10,7 @@ const path = require('path');
 const Database = require('better-sqlite3');
 const { Server } = require('socket.io');
 const { getRaceLineups } = require('./raceLineups');
+const { createDailyRegistrationReset } = require('./dailyRegistrationReset');
 
 const app = express();
 const server = http.createServer(app);
@@ -231,6 +232,7 @@ function findDriversByLastName(lastName) {
 }
 
 function readRegistrations() {
+    dailyRegistrationReset.check();
     const rows = db.prepare('SELECT name, firstName, lastName, registeredAt, classes FROM registrations').all();
     return Object.fromEntries(
         rows.map(row => [
@@ -593,6 +595,12 @@ function buildRegistrationCsv(trackName) {
 }
 
 initializeDatabase();
+const dailyRegistrationReset = createDailyRegistrationReset({
+    database: db,
+    timeZone: process.env.REGISTRATION_TIME_ZONE || 'America/Chicago',
+    onReset: broadcastRegistrationsUpdated,
+});
+dailyRegistrationReset.start();
 
 function normalizeMatchText(value) {
     return String(value || '')
@@ -730,7 +738,10 @@ function buildSheetAnalysisRequest({ imageBuffer, mimeType, trackName, raceClass
             : `${driver.firstName} ${driver.lastName}`;
     });
     const model = getSheetVisionModel();
-    const isAstra = /^gpt-6-astra(-|$)/.test(model);
+    const isAstra = /^gpt-6(?:\.[23])?-astra(-|$)/.test(model);
+    const supportsOriginalDetail = /^gpt-6-astra(-|$)/.test(model)
+        || /^gpt-5\.6-(terra|sol|luna)(-|$)/.test(model);
+    const defaultImageDetail = supportsOriginalDetail ? 'original' : isAstra ? 'auto' : 'high';
     const prompt = [
         'Read this photographed RacePlaceRC registration sheet.',
         `The verified track is: ${trackName}.`,
@@ -766,7 +777,7 @@ function buildSheetAnalysisRequest({ imageBuffer, mimeType, trackName, raceClass
                     {
                         type: 'input_image',
                         image_url: `data:${mimeType};base64,${imageBuffer.toString('base64')}`,
-                        detail: process.env.OPENAI_VISION_DETAIL || (isAstra || /^gpt-5\.6-(terra|sol|luna)(-|$)/.test(model) ? 'original' : 'high'),
+                        detail: process.env.OPENAI_VISION_DETAIL || defaultImageDetail,
                     },
                 ],
             },
@@ -783,7 +794,7 @@ function buildSheetAnalysisRequest({ imageBuffer, mimeType, trackName, raceClass
 }
 
 function getSheetVisionModel() {
-    return process.env.OPENAI_VISION_MODEL || 'gpt-6-astra';
+    return process.env.OPENAI_VISION_MODEL || 'gpt-6.3-astra';
 }
 
 async function analyzeRegistrationSheet(options) {
@@ -873,6 +884,10 @@ function uploadRegistrationSheet(req, res, next) {
 
 app.get('/classes', (req, res) => {
     res.json(readClasses());
+});
+
+app.get('/registration-settings', (req, res) => {
+    res.json({ resetTimeZone: dailyRegistrationReset.timeZone });
 });
 
 app.get('/admin/session', (req, res) => {
@@ -1236,6 +1251,7 @@ app.post('/restore', requireAuthenticated, (req, res) => {
         if (registrations && typeof registrations === 'object') replaceAllRegistrations(registrations);
         if (Array.isArray(trackTypes)) replaceAllTrackTypes(trackTypes);
         if (Array.isArray(drivers)) replaceAllDrivers(drivers);
+        dailyRegistrationReset.check();
         broadcastRegistrationsUpdated();
         broadcastClassesUpdated();
         res.json({ success: true });
@@ -1326,6 +1342,7 @@ if (isProduction) {
 }
 
 function closeDatabase() {
+    dailyRegistrationReset.stop();
     try {
         db.close();
     } catch (err) {

@@ -9,6 +9,7 @@ const Database = require('better-sqlite3');
 const testDataDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'raceplace-tests-'));
 process.env.SQLITE_DB_FILE = path.join(testDataDirectory, 'test.sqlite');
 process.env.SKIP_BUNDLED_DATA_MIGRATIONS = 'true';
+process.env.REGISTRATION_TIME_ZONE = 'America/Chicago';
 
 const {
     applyDataMigration,
@@ -299,7 +300,7 @@ test('flags uncertain blank cells and missing confidence for review', () => {
     assert.ok(row.warnings.includes('Check the handwritten name'));
 });
 
-test('retains image detail for the default model and supports older model overrides', () => {
+test('uses the latest Astra for sheet analysis and preserves model and detail overrides', () => {
     const previousModel = process.env.OPENAI_VISION_MODEL;
     const previousDetail = process.env.OPENAI_VISION_DETAIL;
     const previousTier = process.env.OPENAI_SERVICE_TIER;
@@ -312,12 +313,26 @@ test('retains image detail for the default model and supports older model overri
         delete process.env.OPENAI_VISION_DETAIL;
         delete process.env.OPENAI_SERVICE_TIER;
         const request = buildSheetAnalysisRequest(options);
-        assert.equal(request.model, 'gpt-6-astra');
+        assert.equal(request.model, 'gpt-6.3-astra');
         assert.deepEqual(request.reasoning, { effort: 'high' });
         assert.equal(request.service_tier, 'default');
-        assert.equal(request.input[0].content[1].detail, 'original');
+        assert.equal(request.input[0].content[1].detail, 'auto');
         assert.equal(request.input[0].content[1].image_url, 'data:image/jpeg;base64,dGVzdC1pbWFnZQ==');
         assert.equal(request.store, false);
+        for (const model of ['gpt-6.3-astra', 'gpt-6.2-astra']) {
+            process.env.OPENAI_VISION_MODEL = model;
+            const overrideRequest = buildSheetAnalysisRequest(options);
+            assert.equal(overrideRequest.model, model);
+            assert.deepEqual(overrideRequest.reasoning, { effort: 'high' });
+            assert.equal(overrideRequest.input[0].content[1].detail, 'auto');
+        }
+        process.env.OPENAI_VISION_MODEL = 'gpt-6-astra';
+        assert.deepEqual(buildSheetAnalysisRequest(options).reasoning, { effort: 'high' });
+        assert.equal(buildSheetAnalysisRequest(options).input[0].content[1].detail, 'original');
+        for (const model of ['gpt-5.6-terra', 'gpt-5.6-sol', 'gpt-5.6-luna']) {
+            process.env.OPENAI_VISION_MODEL = model;
+            assert.equal(buildSheetAnalysisRequest(options).input[0].content[1].detail, 'original');
+        }
         process.env.OPENAI_VISION_MODEL = 'gpt-4.1';
         assert.equal(buildSheetAnalysisRequest(options).reasoning, undefined);
         assert.equal(buildSheetAnalysisRequest(options).input[0].content[1].detail, 'high');
@@ -373,4 +388,81 @@ test('excludes a scratched-out row and removes scratched-out race marks by defau
     assert.deepEqual(row.crossedOutClasses, ['Novice']);
     assert.deepEqual(row.classes, ['Stock']);
     assert.ok(row.warnings.includes('Racer row appears crossed out'));
+});
+
+test('expires old registrations after restore and before reads or repeat imports', async () => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const verificationDb = new Database(process.env.SQLITE_DB_FILE);
+    const expiredAt = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
+    const currentAt = new Date().toISOString();
+    const staleRegistration = {
+        firstName: 'Reset', lastName: 'Racer', registeredAt: expiredAt, classes: ['Reset Stock'],
+    };
+    const insertStale = () => verificationDb.prepare(
+        'INSERT INTO registrations (name, firstName, lastName, registeredAt, classes) VALUES (?, ?, ?, ?, ?)'
+    ).run('Reset Racer', 'Reset', 'Racer', expiredAt, JSON.stringify(['Reset Stock']));
+
+    try {
+        const loginResponse = await fetch(`${baseUrl}/admin/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'admin', password: 'admin' }),
+        });
+        const headers = {
+            'Content-Type': 'application/json',
+            Cookie: loginResponse.headers.get('set-cookie').split(';')[0],
+        };
+        const restoreResponse = await fetch(`${baseUrl}/restore`, {
+            method: 'POST', headers,
+            body: JSON.stringify({
+                classes: [
+                    { name: 'Reset Stock', type: 'Reset Track' },
+                    { name: 'Reset Mod', type: 'Reset Track' },
+                ],
+                trackTypes: [{ name: 'Reset Track', enabled: true }],
+                drivers: [{ firstName: 'Reset', lastName: 'Racer', nickname: 'Quick' }],
+                registrations: {
+                    'Reset Racer': staleRegistration,
+                    'Current Racer': {
+                        firstName: 'Current', lastName: 'Racer', registeredAt: currentAt, classes: ['Reset Stock'],
+                    },
+                },
+            }),
+        });
+        assert.equal(restoreResponse.status, 200);
+        assert.deepEqual(
+            verificationDb.prepare('SELECT name FROM registrations').all(),
+            [{ name: 'Current Racer' }]
+        );
+        assert.equal(verificationDb.prepare('SELECT nickname FROM drivers').get().nickname, 'Quick');
+        assert.equal(verificationDb.prepare('SELECT COUNT(*) AS count FROM classes').get().count, 2);
+        assert.equal(verificationDb.prepare('SELECT name FROM track').get().name, 'Reset Track');
+        assert.ok(verificationDb.prepare("SELECT 1 FROM users WHERE username = 'admin'").get());
+
+        insertStale();
+        const registrations = await fetch(`${baseUrl}/registrations`).then(response => response.json());
+        assert.deepEqual(Object.keys(registrations), ['Current Racer']);
+        assert.equal(registrations['Current Racer'].registeredAt, currentAt);
+
+        insertStale();
+        const importResponse = await fetch(`${baseUrl}/admin/sheet-import/commit`, {
+            method: 'POST', headers,
+            body: JSON.stringify({
+                trackName: 'Reset Track',
+                rows: [{ firstName: 'Reset', lastName: 'Racer', classes: ['Reset Mod'] }],
+            }),
+        });
+        assert.equal(importResponse.status, 200);
+        const imported = verificationDb.prepare('SELECT classes, registeredAt FROM registrations WHERE name = ?')
+            .get('Reset Racer');
+        assert.deepEqual(JSON.parse(imported.classes), ['Reset Mod']);
+        assert.notEqual(imported.registeredAt, expiredAt);
+
+        const settings = await fetch(`${baseUrl}/registration-settings`).then(response => response.json());
+        assert.deepEqual(settings, { resetTimeZone: 'America/Chicago' });
+    } finally {
+        verificationDb.close();
+        await new Promise(resolve => server.close(resolve));
+    }
 });

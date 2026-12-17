@@ -19,7 +19,7 @@ export default defineConfig({
         target: apiTarget,
         ws: true,
       },
-      '^/(classes|track|drivers|backup|restore|registrations|register|download|reset)(/|$)': {
+      '^/(classes|track|drivers|backup|restore|registration-settings|registrations|register|download|reset)(/|$)': {
         target: apiTarget,
       },
       '^/admin/(session|login|logout|users|sheet-import)(/|$)': {

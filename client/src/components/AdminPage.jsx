@@ -19,7 +19,7 @@ import { Link } from 'react-router-dom';
 import ClassEditor from './ClassEditor';
 import useAdminSession from '../hooks/useAdminSession';
 
-function AdminPage({ classes, trackTypes, registrations, onClassesSaved, onTracksSaved, onRegistrationsChanged }) {
+function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZone, onClassesSaved, onTracksSaved, onRegistrationsChanged }) {
     const [drivers, setDrivers] = useState([]);
     const [isDriverModalOpen, setDriverModalOpen] = useState(false);
     const [isClassModalOpen, setClassModalOpen] = useState(false);
@@ -566,6 +566,11 @@ function AdminPage({ classes, trackTypes, registrations, onClassesSaved, onTrack
                         Reset Registrations
                     </Button>
                 </Group>
+                {registrationResetTimeZone ? (
+                    <Text size="sm" c="dimmed">
+                        Registrations automatically reset at midnight ({registrationResetTimeZone}).
+                    </Text>
+                ) : null}
                 <Stack gap="sm">
                     <Title order={2} size="h5">Download Race Registrations</Title>
                     <Group>
