@@ -1280,6 +1280,43 @@ app.get('/registrations', (req, res) => {
     res.json(regs);
 });
 
+app.put('/registrations/:name', requireAuthenticated, (req, res) => {
+    // Express already decodes route parameters, including literal percent signs.
+    const name = req.params.name || '';
+    const registrations = readRegistrations();
+    const registration = Object.hasOwn(registrations, name) ? registrations[name] : null;
+    if (!registration) {
+        return res.status(404).json({ error: 'Registration not found. It may have been deleted or reset.' });
+    }
+
+    const selectedClasses = req.body?.classes;
+    if (!Array.isArray(selectedClasses) || selectedClasses.some(className =>
+        typeof className !== 'string' || !className.trim()
+    )) {
+        return res.status(400).json({ error: 'classes must be an array of non-empty class names' });
+    }
+    if (selectedClasses.length === 0) {
+        return res.status(400).json({ error: 'Select at least one race class, or delete the registration to cancel it.' });
+    }
+
+    const nextClasses = [...new Set(selectedClasses)];
+    const allowedClasses = new Set([
+        ...readClasses().map(raceClass => raceClass.name),
+        ...registration.classes,
+    ]);
+    if (nextClasses.some(className => !allowedClasses.has(className))) {
+        return res.status(400).json({ error: 'One or more selected race classes are no longer available.' });
+    }
+
+    const { changes } = db.prepare('UPDATE registrations SET classes = ? WHERE name = ?')
+        .run(JSON.stringify(nextClasses), name);
+    if (!changes) {
+        return res.status(404).json({ error: 'Registration not found. It may have been deleted or reset.' });
+    }
+    broadcastRegistrationsUpdated();
+    res.json({ success: true, registration: { ...registration, classes: nextClasses } });
+});
+
 app.delete('/registrations/:name', requireAuthenticated, (req, res) => {
     const name = decodeURIComponent(req.params.name || '').trim();
     if (!name) {

@@ -17,6 +17,7 @@ import {
 } from '@mantine/core';
 import { Link } from 'react-router-dom';
 import ClassEditor from './ClassEditor';
+import RegistrationEditor from './RegistrationEditor';
 import useAdminSession from '../hooks/useAdminSession';
 
 function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZone, onClassesSaved, onTracksSaved, onRegistrationsChanged }) {
@@ -24,6 +25,7 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
     const [isDriverModalOpen, setDriverModalOpen] = useState(false);
     const [isClassModalOpen, setClassModalOpen] = useState(false);
     const [isTrackModalOpen, setTrackModalOpen] = useState(false);
+    const [registrationToEdit, setRegistrationToEdit] = useState(null);
     const [newTrackName, setNewTrackName] = useState('');
     const [trackError, setTrackError] = useState('');
     const [isSavingTrack, setSavingTrack] = useState(false);
@@ -97,6 +99,7 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
             setDriverModalOpen(false);
             setClassModalOpen(false);
             setTrackModalOpen(false);
+            setRegistrationToEdit(null);
             setDrivers([]);
         }
     };
@@ -336,6 +339,18 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
         } catch (error) {
             window.alert(`Unable to delete registrant: ${error.message}`);
         }
+    };
+
+    const saveRegistration = async (selectedClasses) => {
+        const response = await fetchAdmin(`/registrations/${encodeURIComponent(registrationToEdit.key)}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ classes: selectedClasses }),
+        });
+        if (!response.ok) {
+            throw new Error(await readError(response, `Unable to save registration: ${response.status}`));
+        }
+        if (onRegistrationsChanged) onRegistrationsChanged();
     };
 
     const printScanSheet = () => {
@@ -649,21 +664,39 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
                                         Registered: {formatRegistrationDate(r.registeredAt)}
                                     </Text>
                                 </div>
-                                <Button
-                                    color="red"
-                                    variant="light"
-                                    size="xs"
-                                    style={{ alignSelf: 'flex-start' }}
-                                    onClick={() => deleteRegistrant(r.key)}
-                                >
-                                    Delete
-                                </Button>
+                                <Group gap="xs">
+                                    <Button
+                                        variant="light"
+                                        size="xs"
+                                        onClick={() => setRegistrationToEdit(r)}
+                                        aria-label={`Edit races for ${r.name}`}
+                                    >
+                                        Edit
+                                    </Button>
+                                    <Button
+                                        color="red"
+                                        variant="light"
+                                        size="xs"
+                                        onClick={() => deleteRegistrant(r.key)}
+                                    >
+                                        Delete
+                                    </Button>
+                                </Group>
                               </Stack>
                             </Card>
                         ))}
                     </div>
                 )}
             </Stack>
+            {registrationToEdit ? (
+                <RegistrationEditor
+                    key={registrationToEdit.key}
+                    registration={registrationToEdit}
+                    classes={classes}
+                    onSave={saveRegistration}
+                    onClose={() => setRegistrationToEdit(null)}
+                />
+            ) : null}
             <Modal opened={isClassModalOpen} onClose={() => setClassModalOpen(false)} title="Edit Classes" size="xl" centered>
                 <ClassEditor classes={classes} trackTypes={trackNames} onSave={onClassesSaved} />
             </Modal>

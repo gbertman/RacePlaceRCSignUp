@@ -466,3 +466,136 @@ test('expires old registrations after restore and before reads or repeat imports
         await new Promise(resolve => server.close(resolve));
     }
 });
+
+test('edits an existing registration without recreating it or changing driver details', async (t) => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const verificationDb = new Database(process.env.SQLITE_DB_FILE);
+    const registeredAt = new Date().toISOString();
+    const insertRegistration = verificationDb.prepare(
+        'INSERT OR REPLACE INTO registrations (name, firstName, lastName, registeredAt, classes) VALUES (?, ?, ?, ?, ?)'
+    );
+    const originalClasses = ['Edit Stock', 'Edit Legacy'];
+    const readRegistration = name => verificationDb.prepare(
+        'SELECT name, firstName, lastName, registeredAt, classes FROM registrations WHERE name = ?'
+    ).get(name);
+    const put = (name, body, headers = {}) => fetch(`${baseUrl}/registrations/${encodeURIComponent(name)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify(body),
+    });
+
+    try {
+        verificationDb.prepare('INSERT OR REPLACE INTO classes (name, type) VALUES (?, ?)')
+            .run('Edit Stock', 'Edit On Road');
+        verificationDb.prepare('INSERT OR REPLACE INTO classes (name, type) VALUES (?, ?)')
+            .run('Edit Mod', 'Edit Off Road');
+        verificationDb.prepare('INSERT OR REPLACE INTO drivers (firstName, lastName, nickname) VALUES (?, ?, ?)')
+            .run('Edit', 'Racer', 'Fast');
+        insertRegistration.run('Edit Racer', 'Edit', 'Racer', registeredAt, JSON.stringify(originalClasses));
+        insertRegistration.run('Unchanged Racer', 'Unchanged', 'Racer', registeredAt, JSON.stringify(['Edit Stock']));
+        const originalRegistration = readRegistration('Edit Racer');
+        const unrelatedRegistration = readRegistration('Unchanged Racer');
+        const originalDrivers = verificationDb.prepare('SELECT * FROM drivers ORDER BY lastName, firstName').all();
+
+        const loginResponse = await fetch(`${baseUrl}/admin/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'admin', password: 'admin' }),
+        });
+        const headers = { Cookie: loginResponse.headers.get('set-cookie').split(';')[0] };
+
+        await t.test('requires authentication before changing registrations', async () => {
+            const response = await put('Edit Racer', { classes: ['Edit Mod'] });
+            assert.equal(response.status, 401);
+            assert.deepEqual(readRegistration('Edit Racer'), originalRegistration);
+        });
+
+        await t.test('rejects empty, malformed, and unknown class selections without writes', async () => {
+            for (const body of [
+                {}, { classes: [] }, { classes: 'Edit Mod' }, { classes: null },
+                { classes: ['Edit Mod', null] }, { classes: [3] }, { classes: [''] },
+                { classes: ['  '] }, { classes: ['Unknown Class'] },
+                { classes: ['Edit Stock', 'Unknown Class'] },
+            ]) {
+                const response = await put('Edit Racer', body, headers);
+                assert.equal(response.status, 400, JSON.stringify(body));
+                assert.deepEqual(readRegistration('Edit Racer'), originalRegistration);
+            }
+        });
+
+        await t.test('replaces cross-track selections, deduplicates, and preserves registration metadata', async () => {
+            const response = await put('Edit Racer', { classes: ['Edit Mod', 'Edit Mod'] }, headers);
+            assert.equal(response.status, 200);
+            assert.deepEqual(await response.json(), {
+                success: true,
+                registration: {
+                    name: 'Edit Racer', firstName: 'Edit', lastName: 'Racer', registeredAt, classes: ['Edit Mod'],
+                },
+            });
+            assert.deepEqual(readRegistration('Edit Racer'), { ...originalRegistration, classes: '["Edit Mod"]' });
+            assert.deepEqual(readRegistration('Unchanged Racer'), unrelatedRegistration);
+            assert.deepEqual(verificationDb.prepare('SELECT * FROM drivers ORDER BY lastName, firstName').all(), originalDrivers);
+            const csvResponse = await fetch(`${baseUrl}/download/${encodeURIComponent('Edit Off Road')}`, { headers });
+            assert.equal(csvResponse.status, 200);
+            assert.equal(await csvResponse.text(), 'FirstName,LastName,ClassName,IsPaid\n"Edit","Racer","Edit Mod","True"');
+            const allCsv = await fetch(`${baseUrl}/download`, { headers }).then(result => result.text());
+            assert.ok(!allCsv.includes('"Edit","Racer","Edit Stock"'));
+        });
+
+        await t.test('can retain or remove an existing class that is no longer configured', async () => {
+            insertRegistration.run('Legacy Racer', 'Legacy', 'Racer', registeredAt, JSON.stringify(['Edit Legacy']));
+            const retain = await put('Legacy Racer', { classes: ['Edit Legacy', 'Edit Mod'] }, headers);
+            assert.equal(retain.status, 200);
+            assert.deepEqual(JSON.parse(readRegistration('Legacy Racer').classes), ['Edit Legacy', 'Edit Mod']);
+            const remove = await put('Legacy Racer', { classes: ['Edit Stock'] }, headers);
+            assert.equal(remove.status, 200);
+            assert.deepEqual(JSON.parse(readRegistration('Legacy Racer').classes), ['Edit Stock']);
+            const addBack = await put('Legacy Racer', { classes: ['Edit Legacy'] }, headers);
+            assert.equal(addBack.status, 400);
+            assert.deepEqual(JSON.parse(readRegistration('Legacy Racer').classes), ['Edit Stock']);
+        });
+
+        await t.test('does not recreate a missing or expired registration', async () => {
+            for (const name of ['Missing Racer', '__proto__', 'constructor']) {
+                const missing = await put(name, { classes: ['Edit Mod'] }, headers);
+                assert.equal(missing.status, 404, name);
+                assert.equal(readRegistration(name), undefined);
+            }
+            insertRegistration.run('Expired Racer', 'Expired', 'Racer',
+                new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(), '["Edit Stock"]');
+            const expired = await put('Expired Racer', { classes: ['Edit Mod'] }, headers);
+            assert.equal(expired.status, 404);
+            assert.equal(readRegistration('Expired Racer'), undefined);
+        });
+
+        await t.test('decodes percent signs and slashes in a registration name only once', async () => {
+            const name = 'Percent %2F / Racer';
+            insertRegistration.run(name, 'Percent', '%2F / Racer', registeredAt, '["Edit Stock"]');
+            const response = await put(name, { classes: ['Edit Mod'] }, headers);
+            assert.equal(response.status, 200);
+            assert.equal((await response.json()).registration.name, name);
+            assert.deepEqual(JSON.parse(readRegistration(name).classes), ['Edit Mod']);
+        });
+
+        await t.test('allows an authenticated non-administrator to edit race selections', async () => {
+            verificationDb.prepare('INSERT OR REPLACE INTO users (username, password, role) VALUES (?, ?, ?)')
+                .run('registration-editor', bcrypt.hashSync('test-password', 4), 'user');
+            const staffLogin = await fetch(`${baseUrl}/admin/login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: 'registration-editor', password: 'test-password' }),
+            });
+            assert.equal(staffLogin.status, 200);
+            const response = await put('Edit Racer', { classes: ['Edit Stock'] }, {
+                Cookie: staffLogin.headers.get('set-cookie').split(';')[0],
+            });
+            assert.equal(response.status, 200);
+            assert.deepEqual(JSON.parse(readRegistration('Edit Racer').classes), ['Edit Stock']);
+            assert.equal(readRegistration('Edit Racer').registeredAt, registeredAt);
+        });
+    } finally {
+        verificationDb.close();
+        await new Promise(resolve => server.close(resolve));
+    }
+});

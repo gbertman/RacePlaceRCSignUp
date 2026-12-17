@@ -6,6 +6,7 @@ This repository contains a full-stack web application for signing up for RC raci
 
 - Register racers by scanning printed sheets, reviewing names and class selections, and importing verified results
 - View registrations in the admin screen with real-time updates across connected devices
+- Change a registered driver's races from **Current Registrants → Edit** on `/admin`; check or uncheck classes by track, then select **Save Races**. Counts and CSV downloads use the saved selections. Keep at least one race, or use **Delete** to cancel the registration.
 - The public home page shows On Road and Off Road race lineups from LiveRC; public web signup is disabled
 - Lineups load when the page opens, when switching tracks, or when Refresh is pressed. Qualifier rounds and posted mains show races in running order with car numbers and participants. There is no background polling.
 - Download the registration list as a CSV (`FirstName,LastName,ClassName,IsPaid`) named `YYYY-MM-DD Race Registrations.csv`
