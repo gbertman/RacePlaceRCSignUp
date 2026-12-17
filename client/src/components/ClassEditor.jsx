@@ -1,8 +1,14 @@
 import { useState, useEffect, useRef } from 'react';
 import { Alert, Button, Card, Group, NativeSelect, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
+import { applySingleClassSave, buildSingleClassSave, isClassDirty } from './classEditorDrafts.mjs';
 
-function editableClasses(classes) {
-    return classes.map(item => ({ ...item, originalName: item.name, id: `existing:${item.name}` }));
+function editableClasses(classes, previousItems = []) {
+    const previousIds = new Map(previousItems.map(item => [item.originalName, item.id]));
+    return classes.map(item => ({
+        ...item,
+        originalName: item.name,
+        id: previousIds.get(item.name) || `existing:${item.name}`,
+    }));
 }
 
 function classSnapshot(classes) {
@@ -15,6 +21,8 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
     const [newName, setNewName] = useState('');
     const [newType, setNewType] = useState('');
     const [isSaving, setIsSaving] = useState(false);
+    const [savingItemId, setSavingItemId] = useState(null);
+    const [feedbackItemId, setFeedbackItemId] = useState(null);
     const [error, setError] = useState('');
     const [success, setSuccess] = useState('');
     const inputRef = useRef(null);
@@ -23,7 +31,7 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
 
     useEffect(() => {
         if (!hasDraftChanges.current) {
-            setItems(editableClasses(classes));
+            setItems(current => editableClasses(classes, current));
             setBaseline(classSnapshot(classes));
         }
     }, [classes]);
@@ -36,6 +44,8 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
 
     const add = () => {
         if (isSaving) return;
+        setFeedbackItemId(null);
+        setSuccess('');
         const trimmed = newName.trim();
         if (!trimmed) {
             setError('Enter a class name.');
@@ -50,6 +60,7 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
         setNewName('');
         setError('');
         setSuccess('');
+        setFeedbackItemId(null);
         if (inputRef.current) {
             setTimeout(() => inputRef.current.focus(), 0);
         }
@@ -60,6 +71,7 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
         setItems(items.filter(item => item.id !== id));
         setError('');
         setSuccess('');
+        setFeedbackItemId(null);
     };
 
     const rename = (id, name) => {
@@ -67,6 +79,7 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
         setItems(current => current.map(item => item.id === id ? { ...item, name } : item));
         setError('');
         setSuccess('');
+        setFeedbackItemId(null);
     };
 
     const nameCounts = new Map();
@@ -81,20 +94,24 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
     };
     const hasInvalidNames = items.some(item => nameError(item));
 
-    const save = async () => {
-        if (isSaving || hasInvalidNames) return;
-        const payload = {
-            classes: items.map(({ name, type, originalName }) => ({
-                name: name.trim(),
-                type,
-                ...(originalName !== undefined ? { originalName } : {}),
-            })),
-            expectedClasses: baseline,
-        };
+    const save = async (itemId = null) => {
+        if (isSaving) return;
+        const item = itemId === null ? null : items.find(current => current.id === itemId);
+        if (item ? nameError(item) : hasInvalidNames) return;
         setIsSaving(true);
+        setSavingItemId(itemId);
+        setFeedbackItemId(itemId);
         setError('');
         setSuccess('');
         try {
+            const payload = itemId !== null ? buildSingleClassSave(items, baseline, itemId) : {
+                classes: items.map(({ name, type, originalName }) => ({
+                    name: name.trim(),
+                    type,
+                    ...(originalName !== undefined ? { originalName } : {}),
+                })),
+                expectedClasses: baseline,
+            };
             const response = await fetchAdmin('/classes', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -104,15 +121,23 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
                 throw new Error(await readError(response, `Unable to save classes: ${response.status}`));
             }
             const data = await response.json();
-            hasDraftChanges.current = false;
-            setItems(editableClasses(data.classes));
+            if (itemId !== null) {
+                const next = applySingleClassSave(items, data.classes, itemId);
+                hasDraftChanges.current = next.hasDraftChanges;
+                setItems(next.items);
+                setSuccess(`"${item.name.trim()}" saved.`);
+            } else {
+                hasDraftChanges.current = false;
+                setItems(editableClasses(data.classes));
+                setSuccess('Classes saved.');
+            }
             setBaseline(classSnapshot(data.classes));
-            setSuccess('Classes saved.');
             if (onSave) onSave();
         } catch (saveError) {
             setError(saveError.message || 'Unable to save classes. Please try again.');
         } finally {
             setIsSaving(false);
+            setSavingItemId(null);
         }
     };
     const groupedItems = new Map();
@@ -124,13 +149,13 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
 
     return (
         <Stack gap="lg">
-            <Button color="green" onClick={save} loading={isSaving} disabled={hasInvalidNames} style={{ alignSelf: 'flex-start' }}>
+            <Button color="green" onClick={() => save()} loading={isSaving && savingItemId === null} disabled={isSaving || hasInvalidNames} style={{ alignSelf: 'flex-start' }}>
                 Save Classes
             </Button>
-            {error ? <Alert color="red" role="alert">{error}</Alert> : null}
-            {success ? <Alert color="green" role="status">{success}</Alert> : null}
+            {feedbackItemId === null && error ? <Alert color="red" role="alert">{error}</Alert> : null}
+            {feedbackItemId === null && success ? <Alert color="green" role="status">{success}</Alert> : null}
             <Text size="sm" c="dimmed">
-                Edit class names below, then select Save Classes. Registered racers keep their selections when a class is renamed.
+                Use Save beside a class to save just that class, or Save Classes above to save all changes. Registered racers keep their selections when a class is renamed.
             </Text>
             <Group align="end" grow wrap="wrap">
                 <TextInput
@@ -169,16 +194,29 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
                                             disabled={isSaving}
                                             required
                                         />
-                                        <Button
-                                            size="xs"
-                                            color="red"
-                                            variant="light"
-                                            onClick={() => remove(c.id)}
-                                            disabled={isSaving}
-                                            style={{ alignSelf: 'flex-end' }}
-                                        >
-                                            Remove
-                                        </Button>
+                                        {feedbackItemId === c.id && error ? <Alert color="red" role="alert">{error}</Alert> : null}
+                                        {feedbackItemId === c.id && success ? <Alert color="green" role="status">{success}</Alert> : null}
+                                        <Group gap="xs" justify="flex-end">
+                                            <Button
+                                                size="xs"
+                                                color="green"
+                                                onClick={() => save(c.id)}
+                                                loading={isSaving && savingItemId === c.id}
+                                                disabled={isSaving || Boolean(nameError(c)) || !isClassDirty(c)}
+                                                aria-label={`Save class ${c.name.trim() || c.originalName || 'name'}`}
+                                            >
+                                                Save
+                                            </Button>
+                                            <Button
+                                                size="xs"
+                                                color="red"
+                                                variant="light"
+                                                onClick={() => remove(c.id)}
+                                                disabled={isSaving}
+                                            >
+                                                Remove
+                                            </Button>
+                                        </Group>
                                     </Stack>
                                 </Card>
                             ))}

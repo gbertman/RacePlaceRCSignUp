@@ -12,7 +12,7 @@
     "client": "npm start --prefix client",
     "build": "npm ci --omit=dev --prefix server && npm ci --include=dev --prefix client && npm run build --prefix client",
     "lint": "eslint . --max-warnings 0",
-    "test": "npm test --prefix server"
+    "test": "npm test --prefix server && npm test --prefix client"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
