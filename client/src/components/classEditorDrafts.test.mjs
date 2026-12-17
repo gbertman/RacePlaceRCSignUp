@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applySingleClassSave, buildSingleClassSave, isClassDirty } from './classEditorDrafts.mjs';
+import { applySingleClassSave, buildSingleClassSave, hasClassDraftChanges, isClassDirty } from './classEditorDrafts.mjs';
 
 const baseline = [
     { name: 'Stock', type: 'On Road' },
@@ -9,6 +9,22 @@ const baseline = [
 ];
 const drafts = () => baseline.map((item, index) => ({ ...item, originalName: item.name, id: `saved:${index}` }));
 const persisted = payload => payload.classes.map(({ name, type }) => ({ name, type }));
+
+test('class lists are dirty only while edits, additions, or removals remain pending', () => {
+    const items = drafts();
+    assert.equal(hasClassDraftChanges([], []), false);
+    assert.equal(hasClassDraftChanges(items, baseline), false);
+    assert.equal(hasClassDraftChanges([...items].reverse(), baseline), false);
+    items[0] = { ...items[0], name: 'Renamed Stock' };
+    assert.equal(hasClassDraftChanges(items, baseline), true);
+    items[0] = { ...items[0], name: ' Stock ' };
+    assert.equal(hasClassDraftChanges(items, baseline), false);
+    items.push({ id: 'new:0', name: 'Added', type: 'Oval' });
+    assert.equal(hasClassDraftChanges(items, baseline), true);
+    items.pop();
+    assert.equal(hasClassDraftChanges(items, baseline), false);
+    assert.equal(hasClassDraftChanges(items.slice(1), baseline), true);
+});
 
 test('saving one class leaves unrelated invalid edits, additions, and removals unsaved', () => {
     const items = drafts().filter(item => item.name !== 'Keep');

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Alert, Button, Card, Group, NativeSelect, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
-import { applySingleClassSave, buildSingleClassSave, isClassDirty } from './classEditorDrafts.mjs';
+import { applySingleClassSave, buildSingleClassSave, hasClassDraftChanges, isClassDirty } from './classEditorDrafts.mjs';
 
 function editableClasses(classes, previousItems = []) {
     const previousIds = new Map(previousItems.map(item => [item.originalName, item.id]));
@@ -55,8 +55,9 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
             setError(`A class named "${trimmed}" already exists.`);
             return;
         }
-        hasDraftChanges.current = true;
-        setItems([...items, { name: trimmed, type: newType, id: `new:${nextItemId.current++}` }]);
+        const nextItems = [...items, { name: trimmed, type: newType, id: `new:${nextItemId.current++}` }];
+        hasDraftChanges.current = hasClassDraftChanges(nextItems, baseline);
+        setItems(nextItems);
         setNewName('');
         setError('');
         setSuccess('');
@@ -67,16 +68,18 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
     };
 
     const remove = (id) => {
-        hasDraftChanges.current = true;
-        setItems(items.filter(item => item.id !== id));
+        const nextItems = items.filter(item => item.id !== id);
+        hasDraftChanges.current = hasClassDraftChanges(nextItems, baseline);
+        setItems(nextItems);
         setError('');
         setSuccess('');
         setFeedbackItemId(null);
     };
 
     const rename = (id, name) => {
-        hasDraftChanges.current = true;
-        setItems(current => current.map(item => item.id === id ? { ...item, name } : item));
+        const nextItems = items.map(item => item.id === id ? { ...item, name } : item);
+        hasDraftChanges.current = hasClassDraftChanges(nextItems, baseline);
+        setItems(nextItems);
         setError('');
         setSuccess('');
         setFeedbackItemId(null);
@@ -93,11 +96,12 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
         return nameCounts.get(name) > 1 ? 'Class names must be unique.' : null;
     };
     const hasInvalidNames = items.some(item => nameError(item));
+    const hasPendingChanges = hasClassDraftChanges(items, baseline);
 
     const save = async (itemId = null) => {
         if (isSaving) return;
         const item = itemId === null ? null : items.find(current => current.id === itemId);
-        if (item ? nameError(item) : hasInvalidNames) return;
+        if (item ? nameError(item) || !isClassDirty(item) : hasInvalidNames || !hasPendingChanges) return;
         setIsSaving(true);
         setSavingItemId(itemId);
         setFeedbackItemId(itemId);
@@ -149,7 +153,7 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
 
     return (
         <Stack gap="lg">
-            <Button color="green" onClick={() => save()} loading={isSaving && savingItemId === null} disabled={isSaving || hasInvalidNames} style={{ alignSelf: 'flex-start' }}>
+            <Button color="green" onClick={() => save()} loading={isSaving && savingItemId === null} disabled={isSaving || hasInvalidNames || !hasPendingChanges} style={{ alignSelf: 'flex-start' }}>
                 Save Classes
             </Button>
             {feedbackItemId === null && error ? <Alert color="red" role="alert">{error}</Alert> : null}

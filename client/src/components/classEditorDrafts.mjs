@@ -10,6 +10,17 @@ export function isClassDirty(item) {
     return item.originalName === undefined || item.name.trim() !== item.originalName;
 }
 
+export function hasClassDraftChanges(items, savedClasses) {
+    const savedByName = new Map(savedClasses.map(candidate => [candidate.name, candidate]));
+    const claimedNames = new Set();
+    return items.length !== savedClasses.length || items.some(candidate => {
+        const baselineItem = savedByName.get(candidate.originalName);
+        if (!baselineItem || claimedNames.has(candidate.originalName)) return true;
+        claimedNames.add(candidate.originalName);
+        return candidate.name.trim() !== baselineItem.name || normalizeType(candidate.type) !== normalizeType(baselineItem.type);
+    });
+}
+
 export function buildSingleClassSave(items, baseline, itemId) {
     const item = findItem(items, itemId);
     const name = item.name.trim();
@@ -38,14 +49,5 @@ export function applySingleClassSave(items, savedClasses, itemId) {
     const nextItems = items.map(candidate => candidate.id === itemId
         ? { ...candidate, name: saved.name, type: saved.type, originalName: saved.name }
         : candidate);
-    const savedByName = new Map(savedClasses.map(candidate => [candidate.name, candidate]));
-    const claimedNames = new Set();
-    const hasDraftChanges = nextItems.length !== savedClasses.length || nextItems.some(candidate => {
-        const baselineItem = savedByName.get(candidate.originalName);
-        if (!baselineItem || claimedNames.has(candidate.originalName)) return true;
-        claimedNames.add(candidate.originalName);
-        return candidate.name.trim() !== baselineItem.name || normalizeType(candidate.type) !== normalizeType(baselineItem.type);
-    });
-
-    return { items: nextItems, hasDraftChanges };
+    return { items: nextItems, hasDraftChanges: hasClassDraftChanges(nextItems, savedClasses) };
 }
