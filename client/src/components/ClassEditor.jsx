@@ -124,6 +124,11 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
 
     return (
         <Stack gap="lg">
+            <Button color="green" onClick={save} loading={isSaving} disabled={hasInvalidNames} style={{ alignSelf: 'flex-start' }}>
+                Save Classes
+            </Button>
+            {error ? <Alert color="red" role="alert">{error}</Alert> : null}
+            {success ? <Alert color="green" role="status">{success}</Alert> : null}
             <Text size="sm" c="dimmed">
                 Edit class names below, then select Save Classes. Registered racers keep their selections when a class is renamed.
             </Text>
@@ -181,11 +186,6 @@ function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
                     </Stack>
                 ))}
             </SimpleGrid>
-            {error ? <Alert color="red" role="alert">{error}</Alert> : null}
-            {success ? <Alert color="green" role="status">{success}</Alert> : null}
-            <Button color="green" onClick={save} loading={isSaving} disabled={hasInvalidNames} style={{ alignSelf: 'flex-start' }}>
-                Save Classes
-            </Button>
         </Stack>
     );
 }
