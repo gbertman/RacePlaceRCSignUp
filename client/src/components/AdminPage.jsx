@@ -717,7 +717,16 @@ function AdminPage({ classes, trackTypes, registrations, registrationResetTimeZo
                 />
             ) : null}
             <Modal opened={isClassModalOpen} onClose={() => setClassModalOpen(false)} title="Edit Classes" size="xl" centered>
-                <ClassEditor classes={classes} trackTypes={trackNames} onSave={onClassesSaved} />
+                <ClassEditor
+                    classes={classes}
+                    trackTypes={trackNames}
+                    fetchAdmin={fetchAdmin}
+                    readError={readError}
+                    onSave={() => {
+                        if (onClassesSaved) onClassesSaved();
+                        if (onRegistrationsChanged) onRegistrationsChanged();
+                    }}
+                />
             </Modal>
             <Modal
                 opened={isTrackModalOpen}

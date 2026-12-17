@@ -794,3 +794,212 @@ test('manually creates registrations for new and existing drivers', async (t) =>
         await new Promise(resolve => server.close(resolve));
     }
 });
+
+test('renames classes while preserving registered race selections', async (t) => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const verificationDb = new Database(process.env.SQLITE_DB_FILE);
+    const registeredAt = new Date().toISOString();
+    const readClasses = () => verificationDb.prepare('SELECT name, type FROM classes ORDER BY name').all();
+    const readRegistration = name => verificationDb.prepare('SELECT * FROM registrations WHERE name = ?').get(name);
+    const snapshot = () => ({
+        classes: readClasses(),
+        registrations: verificationDb.prepare('SELECT * FROM registrations ORDER BY name').all(),
+        drivers: verificationDb.prepare('SELECT * FROM drivers ORDER BY firstName, lastName').all(),
+        tracks: verificationDb.prepare('SELECT * FROM track ORDER BY name').all(),
+    });
+    const seed = () => {
+        verificationDb.exec('DELETE FROM classes; DELETE FROM registrations;');
+        const insertClass = verificationDb.prepare('INSERT INTO classes (name, type) VALUES (?, ?)');
+        insertClass.run('Rename Stock', 'Rename On Road');
+        insertClass.run('Rename Mod', 'Rename Off Road');
+        insertClass.run('Keep', 'Rename Oval');
+        verificationDb.prepare('INSERT OR IGNORE INTO drivers (firstName, lastName, nickname) VALUES (?, ?, ?)')
+            .run('Rename', 'Racer', 'Quick');
+        verificationDb.prepare('INSERT OR IGNORE INTO track (name, enabled) VALUES (?, ?)').run('Rename On Road', 1);
+        const insert = verificationDb.prepare(
+            'INSERT INTO registrations (name, firstName, lastName, registeredAt, classes) VALUES (?, ?, ?, ?, ?)'
+        );
+        insert.run('Rename Racer', 'Rename', 'Racer', registeredAt,
+            JSON.stringify(['Rename Stock', 'Rename Stock', 'Rename Mod', 'Legacy']));
+        insert.run('Other Racer', 'Other', 'Racer', registeredAt, '[ "Keep", "Keep" ]');
+    };
+    const editableClasses = () => readClasses().map(item => ({ ...item, originalName: item.name }));
+    const post = (classes, headers, extra = {}) => fetch(`${baseUrl}/classes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ classes, ...extra }),
+    });
+
+    try {
+        const login = await fetch(`${baseUrl}/admin/login`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: 'admin', password: 'admin' }),
+        });
+        const headers = { Cookie: login.headers.get('set-cookie').split(';')[0] };
+
+        await t.test('requires authentication before saving class names', async () => {
+            seed();
+            const before = snapshot();
+            const response = await post([{ name: 'Unauthorized', type: 'Track' }]);
+            assert.equal(response.status, 401);
+            assert.deepEqual(snapshot(), before);
+        });
+
+        await t.test('renames registered classes, deduplicates selections, and updates track CSVs', async () => {
+            seed();
+            const before = snapshot();
+            const oldRegistration = readRegistration('Rename Racer');
+            const payload = editableClasses().map(item => item.name === 'Rename Stock'
+                ? { ...item, name: '  Renamed Stock  ' } : item);
+            const response = await post(payload, headers, { expectedClasses: [...readClasses()].reverse() });
+            assert.equal(response.status, 200);
+            assert.deepEqual(await response.json(), { success: true, classes: payload.map(item => ({
+                name: item.name.trim(), type: item.type,
+            })) });
+            assert.deepEqual(readRegistration('Rename Racer'), {
+                ...oldRegistration, classes: JSON.stringify(['Renamed Stock', 'Rename Mod', 'Legacy']),
+            });
+            assert.deepEqual(readRegistration('Other Racer'), before.registrations.find(row => row.name === 'Other Racer'));
+            assert.deepEqual(snapshot().drivers, before.drivers);
+            assert.deepEqual(snapshot().tracks, before.tracks);
+            const onRoad = await fetch(`${baseUrl}/download/${encodeURIComponent('Rename On Road')}`, { headers })
+                .then(result => result.text());
+            assert.equal(onRoad, 'FirstName,LastName,ClassName,IsPaid\n"Rename","Racer","Renamed Stock","True"');
+            const offRoad = await fetch(`${baseUrl}/download/${encodeURIComponent('Rename Off Road')}`, { headers })
+                .then(result => result.text());
+            assert.ok(offRoad.includes('"Rename","Racer","Rename Mod","True"'));
+        });
+
+        await t.test('supports case-only renaming', async () => {
+            seed();
+            const response = await post(editableClasses().map(item => item.name === 'Rename Stock'
+                ? { ...item, name: 'rename stock' } : item), headers);
+            assert.equal(response.status, 200);
+            assert.ok(readClasses().some(item => item.name === 'rename stock'));
+            assert.deepEqual(JSON.parse(readRegistration('Rename Racer').classes),
+                ['rename stock', 'Rename Mod', 'Legacy']);
+        });
+
+        await t.test('applies swaps and chained renames in one pass', async () => {
+            for (const nextMod of ['Rename Stock', 'New Mod']) {
+                seed();
+                const response = await post(editableClasses().map(item => {
+                    if (item.name === 'Rename Stock') return { ...item, name: 'Rename Mod' };
+                    if (item.name === 'Rename Mod') return { ...item, name: nextMod };
+                    return item;
+                }), headers);
+                assert.equal(response.status, 200);
+                assert.deepEqual(JSON.parse(readRegistration('Rename Racer').classes),
+                    ['Rename Mod', nextMod, 'Legacy']);
+            }
+        });
+
+        await t.test('rejects blank, duplicate, and malformed class edits without writes', async () => {
+            seed();
+            const before = snapshot();
+            for (const classes of [
+                null, {}, [null], ['Wrong'], [{ name: '' }], [{ name: '  ' }], [{ name: 3 }],
+                [{ name: 'Valid', type: null }], [{ name: 'Valid', type: {} }],
+                [{ name: 'Duplicate' }, { name: 'duplicate' }],
+                [{ name: 'Valid', originalName: '' }], [{ name: 'Valid', originalName: null }],
+                [{ name: 'First', originalName: 'Rename Stock' }, { name: 'Second', originalName: 'Rename Stock' }],
+            ]) {
+                const response = await post(classes, headers);
+                assert.equal(response.status, 400, JSON.stringify(classes));
+                assert.deepEqual(snapshot(), before);
+            }
+        });
+
+        await t.test('rejects stale original names without replacing the class list', async () => {
+            seed();
+            const before = snapshot();
+            const response = await post([{ name: 'Renamed', type: 'Track', originalName: 'Removed Class' }], headers);
+            assert.equal(response.status, 409);
+            assert.deepEqual(snapshot(), before);
+        });
+
+        await t.test('does not overwrite a class added or changed by another device', async () => {
+            seed();
+            const expectedClasses = readClasses();
+            const payload = editableClasses().map(item => item.name === 'Rename Stock'
+                ? { ...item, name: 'Renamed Stock' } : item);
+            verificationDb.prepare('INSERT INTO classes (name, type) VALUES (?, ?)').run('Remote Added', 'Remote Track');
+            const before = snapshot();
+            const response = await post(payload, headers, { expectedClasses });
+            assert.equal(response.status, 409);
+            assert.equal((await response.json()).error,
+                'Classes changed on another device. Close and reopen Edit Classes, then try again.');
+            assert.deepEqual(snapshot(), before);
+            const malformed = await post(payload, headers, { expectedClasses: [{ name: 'Rename Stock' }] });
+            assert.equal(malformed.status, 400);
+            assert.deepEqual(snapshot(), before);
+        });
+
+        await t.test('does not reuse another current class name by silently removing its source', async () => {
+            seed();
+            const before = snapshot();
+            const response = await post(editableClasses().filter(item => item.name !== 'Rename Mod')
+                .map(item => item.name === 'Rename Stock' ? { ...item, name: 'Rename Mod' } : item), headers);
+            assert.equal(response.status, 400);
+            assert.deepEqual(snapshot(), before);
+        });
+
+        await t.test('does not merge a renamed class with legacy registration selections', async () => {
+            seed();
+            const before = snapshot();
+            const response = await post(editableClasses().map(item => item.name === 'Rename Stock'
+                ? { ...item, name: 'Legacy' } : item), headers);
+            assert.equal(response.status, 409);
+            assert.deepEqual(snapshot(), before);
+        });
+
+        await t.test('keeps old callers and adding or removing classes compatible', async () => {
+            seed();
+            const before = snapshot();
+            const payload = readClasses().filter(item => item.name !== 'Rename Stock');
+            payload.push({ name: 'New Class', type: 'New Track' });
+            const response = await post(payload, headers);
+            assert.equal(response.status, 200);
+            assert.deepEqual(readClasses(), [...payload].sort((a, b) => a.name.localeCompare(b.name)));
+            assert.deepEqual(snapshot().registrations, before.registrations);
+        });
+
+        await t.test('rolls back both registration and class changes on storage failure', async (st) => {
+            seed();
+            st.mock.method(console, 'error', () => {});
+            verificationDb.exec(`
+                CREATE TRIGGER reject_class_rename BEFORE INSERT ON classes
+                WHEN NEW.name = 'Renamed Stock'
+                BEGIN SELECT RAISE(ABORT, 'test rename storage failure'); END
+            `);
+            const before = snapshot();
+            try {
+                const response = await post(editableClasses().map(item => item.name === 'Rename Stock'
+                    ? { ...item, name: 'Renamed Stock' } : item), headers);
+                assert.equal(response.status, 500);
+                assert.deepEqual(snapshot(), before);
+            } finally {
+                verificationDb.exec('DROP TRIGGER reject_class_rename');
+            }
+        });
+
+        await t.test('allows signed-in staff to rename classes', async () => {
+            seed();
+            verificationDb.prepare('INSERT INTO users (username, password, role) VALUES (?, ?, ?)')
+                .run('class-editor', bcrypt.hashSync('test-password', 4), 'user');
+            const login = await fetch(`${baseUrl}/admin/login`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: 'class-editor', password: 'test-password' }),
+            });
+            const staffHeaders = { Cookie: login.headers.get('set-cookie').split(';')[0] };
+            const response = await post(editableClasses().map(item => item.name === 'Rename Stock'
+                ? { ...item, name: 'Renamed Stock' } : item), staffHeaders);
+            assert.equal(response.status, 200);
+            assert.ok(readClasses().some(item => item.name === 'Renamed Stock'));
+        });
+    } finally {
+        verificationDb.close();
+        await new Promise(resolve => server.close(resolve));
+    }
+});

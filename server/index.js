@@ -311,6 +311,88 @@ function replaceAllClasses(list) {
     transaction(normalized);
 }
 
+function saveEditableClasses(list, expectedClasses) {
+    const invalid = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+    if (expectedClasses !== undefined && (!Array.isArray(expectedClasses) || expectedClasses.some(item =>
+        !item || typeof item !== 'object' || Array.isArray(item)
+        || typeof item.name !== 'string' || !item.name.trim() || typeof item.type !== 'string'
+    ))) {
+        throw invalid('expectedClasses must be a snapshot of class names and track types.');
+    }
+    const snapshot = items => JSON.stringify(items.map(item =>
+        JSON.stringify([item.name, normalizeTrackType(item.type)])).sort());
+    const finalNames = new Set();
+    const claimedNames = new Set();
+    const renames = new Map();
+    const normalized = list.map(item => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)
+            || typeof item.name !== 'string' || !item.name.trim()
+            || (item.type !== undefined && typeof item.type !== 'string')) {
+            throw invalid('Every class needs a non-empty name and a valid track type.');
+        }
+        const name = item.name.trim();
+        const foldedName = name.toLowerCase();
+        if (finalNames.has(foldedName)) {
+            throw invalid(`A class named "${name}" already exists.`);
+        }
+        finalNames.add(foldedName);
+        if (Object.hasOwn(item, 'originalName')) {
+            if (typeof item.originalName !== 'string' || !item.originalName.trim()
+                || claimedNames.has(item.originalName)) {
+                throw invalid('Each existing class must have a unique, non-empty original name.');
+            }
+            claimedNames.add(item.originalName);
+            if (item.originalName !== name) renames.set(item.originalName, name);
+        }
+        return { name, type: normalizeTrackType(item.type) };
+    });
+
+    const save = db.transaction(() => {
+        const currentClasses = readClasses();
+        if (expectedClasses !== undefined && snapshot(expectedClasses) !== snapshot(currentClasses)) {
+            throw invalid('Classes changed on another device. Close and reopen Edit Classes, then try again.', 409);
+        }
+        const currentNames = new Set(currentClasses.map(item => item.name));
+        for (const originalName of claimedNames) {
+            if (!currentNames.has(originalName)) {
+                throw invalid('A class changed or was removed. Reload Edit Classes before saving.', 409);
+            }
+        }
+        for (const [originalName, name] of renames) {
+            const occupied = currentClasses.find(item => item.name !== originalName
+                && item.name.toLowerCase() === name.toLowerCase());
+            if (occupied && !renames.has(occupied.name)) {
+                throw invalid(`A class named "${name}" already exists. Rename it before using that name.`);
+            }
+        }
+
+        let registrationsChanged = false;
+        if (renames.size > 0) {
+            const rows = db.prepare('SELECT name, classes FROM registrations').all().map(row => ({
+                name: row.name, classes: JSON.parse(row.classes || '[]'),
+            }));
+            for (const name of renames.values()) {
+                if (!renames.has(name) && rows.some(row => row.classes.includes(name))) {
+                    throw invalid(`Registrations already use "${name}" as a previous class. Choose a different name.`, 409);
+                }
+            }
+            const update = db.prepare('UPDATE registrations SET classes = ? WHERE name = ?');
+            for (const row of rows) {
+                const previousClasses = row.classes;
+                if (!previousClasses.some(name => renames.has(name))) continue;
+                const nextClasses = [...new Set(previousClasses.map(name => renames.get(name) || name))];
+                if (JSON.stringify(nextClasses) !== JSON.stringify(previousClasses)) {
+                    update.run(JSON.stringify(nextClasses), row.name);
+                    registrationsChanged = true;
+                }
+            }
+        }
+        replaceAllClasses(normalized);
+        return registrationsChanged;
+    });
+    return { classes: normalized, registrationsChanged: save() };
+}
+
 function replaceClassesForType(type, list) {
     const normalizedType = normalizeTrackType(type);
     const names = list
@@ -1261,17 +1343,18 @@ app.post('/restore', requireAuthenticated, (req, res) => {
 });
 
 app.post('/classes', requireAuthenticated, (req, res) => {
-    const { classes } = req.body;
+    const classes = req.body?.classes;
     if (!Array.isArray(classes)) {
         return res.status(400).json({ error: 'classes must be array' });
     }
     try {
-        replaceAllClasses(classes);
+        const saved = saveEditableClasses(classes, req.body?.expectedClasses);
         broadcastClassesUpdated();
-        res.json({ success: true });
+        if (saved.registrationsChanged) broadcastRegistrationsUpdated();
+        res.json({ success: true, classes: saved.classes });
     } catch (err) {
-        console.error('Error saving classes:', err);
-        res.status(500).json({ error: err.message });
+        if (!err.statusCode) console.error('Error saving classes:', err);
+        res.status(err.statusCode || 500).json({ error: err.message });
     }
 });
 

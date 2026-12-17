@@ -1,15 +1,31 @@
 import { useState, useEffect, useRef } from 'react';
-import { Button, Card, Group, NativeSelect, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
+import { Alert, Button, Card, Group, NativeSelect, SimpleGrid, Stack, Text, TextInput, Title } from '@mantine/core';
 
-function ClassEditor({ classes, trackTypes, onSave }) {
-    // items: { name, type }
+function editableClasses(classes) {
+    return classes.map(item => ({ ...item, originalName: item.name, id: `existing:${item.name}` }));
+}
+
+function classSnapshot(classes) {
+    return classes.map(({ name, type }) => ({ name, type }));
+}
+
+function ClassEditor({ classes, trackTypes, onSave, fetchAdmin, readError }) {
     const [items, setItems] = useState([]);
+    const [baseline, setBaseline] = useState([]);
     const [newName, setNewName] = useState('');
     const [newType, setNewType] = useState('');
+    const [isSaving, setIsSaving] = useState(false);
+    const [error, setError] = useState('');
+    const [success, setSuccess] = useState('');
     const inputRef = useRef(null);
+    const nextItemId = useRef(0);
+    const hasDraftChanges = useRef(false);
 
     useEffect(() => {
-        setItems(classes);
+        if (!hasDraftChanges.current) {
+            setItems(editableClasses(classes));
+            setBaseline(classSnapshot(classes));
+        }
     }, [classes]);
 
     useEffect(() => {
@@ -19,54 +35,98 @@ function ClassEditor({ classes, trackTypes, onSave }) {
     }, [trackTypes, newType]);
 
     const add = () => {
+        if (isSaving) return;
         const trimmed = newName.trim();
-        if (!trimmed) return;
-        if (items.some(item => item.name.toLowerCase() === trimmed.toLowerCase())) {
-            alert(`A class named "${trimmed}" already exists.`);
+        if (!trimmed) {
+            setError('Enter a class name.');
             return;
         }
-        setItems([...items, { name: trimmed, type: newType }]);
+        if (items.some(item => item.name.trim().toLowerCase() === trimmed.toLowerCase())) {
+            setError(`A class named "${trimmed}" already exists.`);
+            return;
+        }
+        hasDraftChanges.current = true;
+        setItems([...items, { name: trimmed, type: newType, id: `new:${nextItemId.current++}` }]);
         setNewName('');
+        setError('');
+        setSuccess('');
         if (inputRef.current) {
             setTimeout(() => inputRef.current.focus(), 0);
         }
     };
 
-    const remove = (idx) => {
-        setItems(items.filter((_, i) => i !== idx));
+    const remove = (id) => {
+        hasDraftChanges.current = true;
+        setItems(items.filter(item => item.id !== id));
+        setError('');
+        setSuccess('');
     };
 
-    const save = () => {
-        const payload = { classes: items };
-        fetch('/classes', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-        })
-            .then(res => {
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                return res.json();
-            })
-            .then(() => {
-                alert('Classes saved successfully!');
-                if (onSave) onSave();
-            })
-            .catch(err => {
-                alert('Error saving classes: ' + err.message);
-                console.error('Save error:', err);
-            });
+    const rename = (id, name) => {
+        hasDraftChanges.current = true;
+        setItems(current => current.map(item => item.id === id ? { ...item, name } : item));
+        setError('');
+        setSuccess('');
     };
-    const groupedItems = items.reduce((groups, item) => {
-        const type = item.type || 'Other';
-        if (!groups[type]) {
-            groups[type] = [];
+
+    const nameCounts = new Map();
+    items.forEach(item => {
+        const name = item.name.trim().toLowerCase();
+        nameCounts.set(name, (nameCounts.get(name) || 0) + 1);
+    });
+    const nameError = item => {
+        const name = item.name.trim().toLowerCase();
+        if (!name) return 'Enter a class name.';
+        return nameCounts.get(name) > 1 ? 'Class names must be unique.' : null;
+    };
+    const hasInvalidNames = items.some(item => nameError(item));
+
+    const save = async () => {
+        if (isSaving || hasInvalidNames) return;
+        const payload = {
+            classes: items.map(({ name, type, originalName }) => ({
+                name: name.trim(),
+                type,
+                ...(originalName !== undefined ? { originalName } : {}),
+            })),
+            expectedClasses: baseline,
+        };
+        setIsSaving(true);
+        setError('');
+        setSuccess('');
+        try {
+            const response = await fetchAdmin('/classes', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            });
+            if (!response.ok) {
+                throw new Error(await readError(response, `Unable to save classes: ${response.status}`));
+            }
+            const data = await response.json();
+            hasDraftChanges.current = false;
+            setItems(editableClasses(data.classes));
+            setBaseline(classSnapshot(data.classes));
+            setSuccess('Classes saved.');
+            if (onSave) onSave();
+        } catch (saveError) {
+            setError(saveError.message || 'Unable to save classes. Please try again.');
+        } finally {
+            setIsSaving(false);
         }
-        groups[type].push(item);
-        return groups;
-    }, {});
+    };
+    const groupedItems = new Map();
+    items.forEach(item => {
+        const type = item.type || 'Other';
+        if (!groupedItems.has(type)) groupedItems.set(type, []);
+        groupedItems.get(type).push(item);
+    });
 
     return (
         <Stack gap="lg">
+            <Text size="sm" c="dimmed">
+                Edit class names below, then select Save Classes. Registered racers keep their selections when a class is renamed.
+            </Text>
             <Group align="end" grow wrap="wrap">
                 <TextInput
                     id="new-class-name"
@@ -76,6 +136,7 @@ function ClassEditor({ classes, trackTypes, onSave }) {
                     value={newName}
                     onChange={e => setNewName(e.currentTarget.value)}
                     onKeyDown={e => e.key === 'Enter' && add()}
+                    disabled={isSaving}
                 />
                 <NativeSelect
                     id="new-class-track"
@@ -83,33 +144,48 @@ function ClassEditor({ classes, trackTypes, onSave }) {
                     value={newType}
                     onChange={e => setNewType(e.currentTarget.value)}
                     data={trackTypes}
+                    disabled={isSaving}
                 />
-                <Button onClick={add}>Add</Button>
+                <Button onClick={add} disabled={isSaving}>Add</Button>
             </Group>
             <SimpleGrid cols={{ base: 1, md: 2, lg: 3 }}>
-                {Object.entries(groupedItems).map(([type, group]) => (
+                {[...groupedItems].map(([type, group]) => (
                     <Stack key={type} gap="xs">
                         <Title order={3} size="h5">{type}</Title>
                         <Stack gap="xs">
-                            {group.map((c, idx) => {
-                                const actualIdx = items.findIndex(item => item.name === c.name && item.type === c.type);
-                                return (
-                                    <Card key={`${c.name}-${idx}`} withBorder padding="sm">
-                                      <Group justify="space-between">
-                                        <div>
-                                            <Text>{c.name}</Text>
-                                            <Text c="dimmed" size="sm">{c.type}</Text>
-                                        </div>
-                                        <Button size="xs" color="red" variant="light" onClick={() => remove(actualIdx)}>Remove</Button>
-                                      </Group>
-                                    </Card>
-                                );
-                            })}
+                            {group.map(c => (
+                                <Card key={c.id} withBorder padding="sm">
+                                    <Stack gap="sm">
+                                        <TextInput
+                                            label="Class name"
+                                            value={c.name}
+                                            onChange={event => rename(c.id, event.currentTarget.value)}
+                                            error={nameError(c)}
+                                            disabled={isSaving}
+                                            required
+                                        />
+                                        <Button
+                                            size="xs"
+                                            color="red"
+                                            variant="light"
+                                            onClick={() => remove(c.id)}
+                                            disabled={isSaving}
+                                            style={{ alignSelf: 'flex-end' }}
+                                        >
+                                            Remove
+                                        </Button>
+                                    </Stack>
+                                </Card>
+                            ))}
                         </Stack>
                     </Stack>
                 ))}
             </SimpleGrid>
-            <Button color="green" onClick={save} style={{ alignSelf: 'flex-start' }}>Save Classes</Button>
+            {error ? <Alert color="red" role="alert">{error}</Alert> : null}
+            {success ? <Alert color="green" role="status">{success}</Alert> : null}
+            <Button color="green" onClick={save} loading={isSaving} disabled={hasInvalidNames} style={{ alignSelf: 'flex-start' }}>
+                Save Classes
+            </Button>
         </Stack>
     );
 }

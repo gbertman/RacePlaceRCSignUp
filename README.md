@@ -12,6 +12,7 @@ This repository contains a full-stack web application for signing up for RC raci
 - Lineups load when the page opens, when switching tracks, or when Refresh is pressed. Qualifier rounds and posted mains show races in running order with car numbers and participants. There is no background polling.
 - Download the registration list as a CSV (`FirstName,LastName,ClassName,IsPaid`) named `YYYY-MM-DD Race Registrations.csv`
 - Admin tools for reset, CSV download, printing, driver management, maintenance backup/restore, and class editing live on `/admin`
+- Rename classes in the **Edit Classes** popup by changing their name fields and selecting **Save Classes**. Existing registrations and CSV exports use the new names automatically; blank or duplicate names are rejected.
 - Admins can print scan-friendly sheets per track, photograph them from a phone, verify GPT-extracted names and race marks, and import the approved racers
 - Classes, tracks, drivers, users, and registrations are stored in SQLite and can be managed from the admin screens.
 
